@@ -16,12 +16,58 @@ iOS sandboxes the Home Screen (SpringBoard) from all apps and Shortcuts, so on-d
 
 ## Prerequisites
 
-- **macOS** with **Apple Configurator** installed from the Mac App Store (free).
-  - `cfgutil` is already bundled inside `/Applications/Apple Configurator.app/Contents/MacOS/cfgutil` — no separate CLI install required.
-- **Quit Apple Configurator (`⌘Q`)** before running (the GUI locks USB access).
-- **iPhone connected over USB**, unlocked, and paired (**Trust This Computer**).
-- **`uv`** (or Python 3.10+ — `organizer.py` uses only the Python standard library).
-- **Optional (for `--use-gemini`):** `GEMINI_API_KEY` in your environment. Model selection uses `--model` → `GEMINI_MODEL` env var → `gemini-4-neon` by default.
+### 1. Hardware & Operating System
+- **Mac running macOS** — `Apple Configurator` and `cfgutil` are macOS-only (the CLI also uses macOS `pgrep` to ensure the GUI is closed).
+- **iPhone running iOS** — no jailbreak, MDM, or device supervision required.
+- **USB data cable** (USB-C or Lightning) — charge-only cables and Wi-Fi sync are not supported by `cfgutil`.
+- **Single connected iOS device** — connect only one iPhone/iPad over USB at a time (the CLI targets the connected device automatically without an ECID filter).
+
+### 2. Apple Configurator (`cfgutil`)
+- Install **Apple Configurator** (free) from the **Mac App Store** into `/Applications/Apple Configurator.app`.
+- **Open Apple Configurator once** after installation to accept the license agreement (and approve any macOS USB prompts), then **quit it completely (`⌘Q`)** before running the tool. The open GUI locks USB access, and `organizer.py` will refuse to run while it is open.
+- `cfgutil` is automatically detected from your `PATH`, `/Applications/Apple Configurator.app/Contents/MacOS/cfgutil`, or `/usr/local/bin/cfgutil` — running *Install Automation Tools…* is **not** required unless you want `cfgutil` on your `PATH`.
+
+### 3. iPhone Connection & Pairing
+- Connect your iPhone over USB, **unlock it**, and tap **Trust This Computer** (entering your passcode) when prompted.
+- If macOS prompts *"Allow accessory to connect?"*, click **Allow**.
+- Keep your iPhone **unlocked** while running `snapshot`, `apply`, and `restore`.
+
+### 4. Python Runtime (`uv` or Python 3.10+)
+- **`uv`** (recommended, e.g., `brew install uv`) **or** **Python 3.10+** (`python3` can be used anywhere `uv run` is shown below).
+- **Zero third-party dependencies** — `scripts/organizer.py` uses only the Python standard library (no `pip install` or virtual environment required).
+- A writable working directory for backups and plans — defaults to `~/.local/share/iphone-app-organizer` (created automatically; override with `--workdir`).
+
+### 5. Optional: Antigravity (for Agent Skill Usage)
+- To use this repo as a conversational Antigravity skill, clone it into `~/.gemini/config/skills/iphone-app-organizer/` (see **Installation** below).
+- You can also run `scripts/organizer.py` directly as a standalone CLI from any directory without Antigravity.
+
+### 6. Optional: Gemini API (for CLI `--use-gemini` Classification)
+- Only needed if running `organizer.py plan --use-gemini` directly from the CLI. (When used via Antigravity chat, the agent can categorize apps directly without a separate API call; omitting `--use-gemini` runs 100% offline using keyword rules.)
+- **API Key:** Set `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) in your environment from [Google AI Studio](https://aistudio.google.com/apikey).
+- **Model Selection:** `--model <id>` flag → `GEMINI_MODEL` env var → `gemini-4-neon` (default; an optional `models/` prefix is stripped automatically).
+- **Network Access:** Outbound HTTPS access to `generativelanguage.googleapis.com` (not required when running offline).
+
+### Pre-Flight Verification
+
+Run these two checks before your first snapshot to confirm everything is ready:
+
+```bash
+# 1. Confirm Apple Configurator GUI is closed and your iPhone is paired
+"/Applications/Apple Configurator.app/Contents/MacOS/cfgutil" get isPaired
+# Expected output: yes
+
+# 2. Confirm uv (or Python 3.10+) is installed
+uv --version || python3 --version
+```
+
+## Installation
+
+Clone this repository into your global Antigravity skills directory (or anywhere else for standalone CLI use):
+
+```bash
+git clone https://github.com/ah6511/iphone-app-organizer.git \
+  ~/.gemini/config/skills/iphone-app-organizer
+```
 
 ## Directory Structure
 
@@ -37,7 +83,7 @@ iOS sandboxes the Home Screen (SpringBoard) from all apps and Shortcuts, so on-d
 
 ## Usage with Antigravity
 
-Because this skill is installed globally in `~/.gemini/config/skills/iphone-app-organizer/`, you can trigger it in any Antigravity chat with prompts like:
+Once cloned into `~/.gemini/config/skills/iphone-app-organizer/`, you can trigger this skill in any Antigravity chat with prompts like:
 
 - *"Organize the loose apps on my iPhone into my existing folders and create new folders where needed — show me a dry-run preview first."*
 - *"Back up my iPhone Home Screen layout."*
