@@ -1,0 +1,37 @@
+{
+  "keep_untouched_pages": [0, 1],
+  "keep_untouched_items": [
+    "/"
+  ],
+  "new_folders": [
+    "Productivity",
+    "Browsers & Search",
+    "Sports & Fitness",
+    "Passwords & Security",
+    "Reading & Books",
+    "Travel eSIM"
+  ],
+  "assignments": {},
+  "keyword_fallbacks": [
+    { "folder": "AI Tools", "keywords": ["ai ", "gpt", "claude", "llm", "copilot", "chatbot", "agent", "gemini", "notebooklm", "perplexity"] },
+    { "folder": "Travel eSIM", "keywords": ["esim", "roaming data"] },
+    { "folder": "Account", "keywords": ["bank", "credit card", "wallet", "budget", "invest", "brokerage", "crypto", "defi", "rewards"] },
+    { "folder": "Finance", "keywords": ["stock", "market", "financial", "earnings", "trading news"] },
+    { "folder": "Travel", "keywords": ["airline", "flight", "hotel", "cruise", "train", "rail", "taxi", "ride", "tours", "vacation", "airport"] },
+    { "folder": "Shopping", "keywords": ["shop", "deal", "marketplace", "buy & sell", "wholesale", "grocery", "store"] },
+    { "folder": "Medical", "keywords": ["health", "medical", "doctor", "clinic", "pharmacy", "telehealth", "sleep", "covid", "patient", "vaccine"] },
+    { "folder": "Home/Appliance", "keywords": ["smart home", "thermostat", "doorbell", "camera", "alexa", "appliance", "vacuum", "garage"] },
+    { "folder": "Business", "keywords": ["workplace", "slack", "zoom", "teams", "intune", "enterprise", "work", "jira", "confluence"] },
+    { "folder": "Entertainment", "keywords": ["music", "podcast", "radio", "movies", "tv", "streaming", "video", "concert", "nightlife"] },
+    { "folder": "Photo & Video", "keywords": ["photo", "collage", "screenshot", "camera editor", "video editor", "prints"] },
+    { "folder": "Sports & Fitness", "keywords": ["fitness", "workout", "hike", "run", "tennis", "pickleball", "golf", "gym", "bike"] },
+    { "folder": "Passwords & Security", "keywords": ["password", "passkey", "vault", "1password", "bitwarden", "lastpass"] },
+    { "folder": "Browsers & Search", "keywords": ["browser", "search engine"] },
+    { "folder": "Reading & Books", "keywords": ["kindle", "ebook", "reader", "audiobook", "books"] },
+    { "folder": "Parking", "keywords": ["park", "parking"] },
+    { "folder": "Car", "keywords": ["toll", "traffic", "navigation", "car", "auto", "ev charging"] },
+    { "folder": "Dining", "keywords": ["restaurant", "wine", "menu", "dining", "cafe", "coffee"] },
+    { "folder": "Social", "keywords": ["social", "community", "chat", "friends", "meetup", "neighborhood", "forum"] },
+    { "folder": "Utilities", "keywords": ["vpn", "network", "scanner", "printer", "wifi", "dns", "ping", "recorder", "calculator", "utility"] }
+  ]
+}
