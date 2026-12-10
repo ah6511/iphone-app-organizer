@@ -64,6 +64,7 @@ uv run ~/.gemini/config/skills/iphone-app-organizer/scripts/organizer.py inspect
 
 Read `<workdir>/inspection_summary.json` (which automatically batch-fetches and
 caches official iOS App Store metadata in `<workdir>/appstore_cache.json`) to see:
+
 - **Dock** apps (always left untouched)
 - **Existing folders** with their page number, `top_genres`, and sample apps
   (infer each folder's exact user convention from its actual apps, not just its

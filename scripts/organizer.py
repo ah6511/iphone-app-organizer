@@ -374,10 +374,31 @@ def ensure_configurator_gui_closed() -> None:
         )
 
 
-def run_cfgutil(args: list[str], expect_json: bool = False) -> str:
-    """Run cfgutil and return stdout. Handles cfgutil's quirk of returning exit code 1 with valid JSON."""
+CFGUTIL_TIMEOUT_SECONDS = 180
+
+
+def run_cfgutil(
+    args: list[str],
+    expect_json: bool = False,
+    ecid: str | None = None,
+    timeout: int = CFGUTIL_TIMEOUT_SECONDS,
+) -> str:
+    """
+    Run cfgutil and return stdout. Handles cfgutil's quirk of returning exit code 1 with valid JSON.
+    When `ecid` is given, the command is scoped to that single device via `cfgutil -e <ECID>`.
+    """
     cfgutil = find_cfgutil()
-    res = subprocess.run([cfgutil, *args], capture_output=True, text=True)
+    cmd = [cfgutil]
+    if ecid:
+        cmd += ["-e", ecid]
+    cmd += args
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"cfgutil {' '.join(args)} timed out after {timeout}s. Quit Apple Configurator (⌘Q), "
+            "keep the iPhone unlocked and connected over USB, and retry."
+        ) from exc
     if res.returncode != 0:
         if expect_json and res.stdout.strip():
             try:
@@ -394,6 +415,104 @@ def run_cfgutil(args: list[str], expect_json: bool = False) -> str:
         err = (res.stderr or res.stdout).strip()[:1000]
         raise RuntimeError(f"cfgutil {' '.join(args)} failed:\n{err}")
     return res.stdout
+
+
+def normalize_ecid(value: Any) -> str:
+    """Normalize an ECID ("0x1A2B", "0x1a2b", decimal, or bare hex) for comparison."""
+    s = str(value).strip().lower()
+    try:
+        if s.startswith("0x"):
+            return hex(int(s, 16))
+        if s.isdigit():
+            return hex(int(s, 10))
+        return hex(int(s, 16))
+    except ValueError:
+        return s
+
+
+def parse_device_list(raw: Any) -> list[dict[str, str]]:
+    """Parse `cfgutil --format JSON list` output into [{ecid, name, type}]."""
+    devices: list[dict[str, str]] = []
+    if not isinstance(raw, dict):
+        return devices
+    output = raw.get("Output")
+    if isinstance(output, dict):
+        for key, info in output.items():
+            info = info if isinstance(info, dict) else {}
+            devices.append({
+                "ecid": str(key),
+                "name": str(info.get("name") or ""),
+                "type": str(info.get("deviceType") or ""),
+            })
+    if not devices:
+        for ecid in raw.get("Devices") or []:
+            devices.append({"ecid": str(ecid), "name": "", "type": ""})
+    return devices
+
+
+def _describe_devices(devices: list[dict[str, str]]) -> str:
+    return ", ".join(
+        f"{d['ecid']}" + (f" ({d['name'] or d['type']})" if (d["name"] or d["type"]) else "")
+        for d in devices
+    )
+
+
+def select_target_ecid(devices: list[dict[str, str]], requested: str | None = None) -> str:
+    """Pick exactly one target device; refuse to guess when several are attached."""
+    if not devices:
+        raise RuntimeError(
+            "No iOS device found over USB. Connect your iPhone with a data cable, unlock it, "
+            "tap Trust, and make sure Apple Configurator is quit (⌘Q)."
+        )
+    if requested:
+        want = normalize_ecid(requested)
+        for d in devices:
+            if normalize_ecid(d["ecid"]) == want:
+                return d["ecid"]
+        raise RuntimeError(
+            f"Device with ECID {requested} is not connected. Connected: {_describe_devices(devices)}"
+        )
+    if len(devices) > 1:
+        raise RuntimeError(
+            f"Multiple iOS devices are connected ({_describe_devices(devices)}). Disconnect the "
+            "others or pass --ecid <ECID> so the layout is never written to the wrong device."
+        )
+    return devices[0]["ecid"]
+
+
+def resolve_target_ecid(requested: str | None = None) -> str:
+    """Query cfgutil for attached devices and return the single target ECID."""
+    out = run_cfgutil(["--format", "JSON", "list"], expect_json=True)
+    try:
+        raw = json.loads(out) if out.strip() else {}
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"Could not parse `cfgutil list` output: {out[:300]!r}") from exc
+    return select_target_ecid(parse_device_list(raw), requested)
+
+
+def ensure_paired(ecid: str) -> None:
+    """Require `cfgutil get isPaired` to report exactly `yes` for the target device."""
+    try:
+        out = run_cfgutil(["get", "isPaired"], ecid=ecid)
+    except RuntimeError as exc:
+        raise RuntimeError(
+            f"Could not confirm the iPhone is paired ({exc}). Unlock it, tap Trust, and retry."
+        ) from exc
+    tokens = out.strip().lower().split()
+    if not tokens or tokens[-1] != "yes":
+        raise RuntimeError(
+            f"iPhone (ECID {ecid}) is not paired/trusted (isPaired: {out.strip()!r}). "
+            "Unlock your iPhone, tap Trust, and retry."
+        )
+
+
+def prepare_device(args: argparse.Namespace) -> str:
+    """GUI-closed check, single-device selection, and pairing check. Returns the target ECID."""
+    ensure_configurator_gui_closed()
+    ecid = resolve_target_ecid(getattr(args, "ecid", None))
+    ensure_paired(ecid)
+    print(f"Target device: ECID {ecid}")
+    return ecid
 
 
 def load_json(path: Path) -> Any:
@@ -689,6 +808,119 @@ def collect_all_items(layout: list[list[Any]]) -> list[str]:
             else:
                 all_items.append(item)
     return all_items
+
+
+def validate_layout_shape(layout: Any) -> list[str]:
+    """
+    Structural check that a JSON document is a cfgutil Home Screen layout:
+    [dock[str...], page[str | [folderName, str... | [str...]...]...], ...].
+    Rejects other JSON files (e.g. installed_apps_*.json) before they reach the device.
+    """
+    if not isinstance(layout, list):
+        return [
+            f"Expected a JSON array of Home Screen pages but got {type(layout).__name__}. "
+            "(Did you pick an installed_apps_*.json file instead of a layout_*.json backup?)"
+        ]
+    errors: list[str] = []
+    if len(layout) < 2:
+        errors.append("Layout must have at least 2 arrays (dock + >=1 Home Screen page).")
+    for p_idx, page in enumerate(layout):
+        where = "Dock" if p_idx == 0 else f"Page {p_idx}"
+        if not isinstance(page, list):
+            errors.append(f"{where} is not an array: {page!r:.80}")
+            continue
+        for item in page:
+            if isinstance(item, str):
+                continue
+            if p_idx == 0:
+                errors.append(f"Dock contains a non-app item: {item!r:.80}")
+                continue
+            if not isinstance(item, list):
+                errors.append(f"{where} contains an unsupported item: {item!r:.80}")
+                continue
+            if len(item) < 2 or not isinstance(item[0], str):
+                errors.append(f"Malformed folder on {where}: {item!r:.80}")
+                continue
+            for elem in item[1:]:
+                if isinstance(elem, str):
+                    continue
+                if isinstance(elem, list) and all(isinstance(x, str) for x in elem):
+                    continue
+                errors.append(f"Folder {item[0]!r} on {where} contains an invalid entry: {elem!r:.80}")
+                break
+    return errors
+
+
+def _normalize_for_compare(
+    layout: list[list[Any]],
+    ignore: set[str],
+) -> tuple[list[str], list[tuple[Any, ...]]]:
+    """Flatten a layout into (dock, ordered home-screen stream) ignoring sub-page splits."""
+    dock = [x for x in layout[0] if not (isinstance(x, str) and x in ignore)]
+    stream: list[tuple[Any, ...]] = []
+    for page in layout[1:]:
+        for item in page:
+            if isinstance(item, list):
+                name, fitems = flatten_folder(item)
+                stream.append(("folder", name, tuple(i for i in fitems if i not in ignore)))
+            elif not (isinstance(item, str) and item in ignore):
+                stream.append(("app", item))
+    return dock, stream
+
+
+def compare_layouts(
+    expected: list[list[Any]],
+    actual: list[list[Any]],
+    ignore: Iterable[str] = (),
+) -> list[str]:
+    """
+    Compare the layout we asked for with the layout read back from the device.
+    `ignore` lists identifiers to skip (e.g. App Library apps iOS surfaced on apply).
+    Returns human-readable differences (empty list == match).
+    """
+    ignore_set = set(ignore)
+    exp_dock, exp_stream = _normalize_for_compare(expected, ignore_set)
+    act_dock, act_stream = _normalize_for_compare(actual, ignore_set)
+    if exp_dock == act_dock and exp_stream == act_stream:
+        return []
+
+    diffs: list[str] = []
+    if exp_dock != act_dock:
+        diffs.append(f"Dock differs: expected {exp_dock}, got {act_dock}.")
+
+    def folders(stream: list[tuple[Any, ...]]) -> dict[str, list[tuple[str, ...]]]:
+        out: dict[str, list[tuple[str, ...]]] = defaultdict(list)
+        for entry in stream:
+            if entry[0] == "folder":
+                out[entry[1]].append(entry[2])
+        return out
+
+    exp_f, act_f = folders(exp_stream), folders(act_stream)
+    for name in sorted(set(exp_f) | set(act_f), key=str.lower):
+        e, a = exp_f.get(name, []), act_f.get(name, [])
+        if not a:
+            diffs.append(f"Folder {name!r} is missing on the device.")
+        elif not e:
+            diffs.append(f"Unexpected folder {name!r} on the device.")
+        elif e != a:
+            e_items = Counter(i for group in e for i in group)
+            a_items = Counter(i for group in a for i in group)
+            missing, extra = sorted((e_items - a_items).elements()), sorted((a_items - e_items).elements())
+            if missing or extra:
+                diffs.append(f"Folder {name!r} contents differ (missing: {missing}, unexpected: {extra}).")
+            else:
+                diffs.append(f"Folder {name!r} has the right apps but in a different order.")
+
+    exp_apps = [entry[1] for entry in exp_stream if entry[0] == "app"]
+    act_apps = [entry[1] for entry in act_stream if entry[0] == "app"]
+    if Counter(exp_apps) != Counter(act_apps):
+        missing = sorted((Counter(exp_apps) - Counter(act_apps)).elements())
+        extra = sorted((Counter(act_apps) - Counter(exp_apps)).elements())
+        diffs.append(f"Loose Home Screen apps differ (missing: {missing}, unexpected: {extra}).")
+
+    if not diffs:
+        diffs.append("Same apps and folders, but the Home Screen item order differs.")
+    return diffs
 
 
 def validate_layout(original: list[list[Any]], proposed: list[list[Any]]) -> list[str]:
@@ -1175,23 +1407,21 @@ def infer_folders_from_appstore(
 
 def cmd_snapshot(args: argparse.Namespace) -> None:
     """Fetch and back up current iPhone layout & installed apps."""
-    ensure_configurator_gui_closed()
-    cfgutil = find_cfgutil()
-    paired_res = subprocess.run([cfgutil, "get", "isPaired"], capture_output=True, text=True)
-    paired_out = paired_res.stdout.strip().lower()
-    if paired_out == "no":
-        raise RuntimeError(
-            "iPhone is not paired/unlocked. Unlock your iPhone, tap Trust, and retry."
-        )
+    ecid = prepare_device(args)
 
     workdir = Path(args.workdir).expanduser().resolve()
     backups_dir = workdir / "backups"
     backups_dir.mkdir(parents=True, exist_ok=True)
     ts = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
 
-    layout = json.loads(run_cfgutil(["get-icon-layout"], expect_json=True))
+    layout = json.loads(run_cfgutil(["get-icon-layout"], expect_json=True, ecid=ecid))
+    shape_errors = validate_layout_shape(layout)
+    if shape_errors:
+        raise RuntimeError(
+            "cfgutil returned an unexpected Home Screen layout:\n- " + "\n- ".join(shape_errors)
+        )
     installed_apps = json.loads(
-        run_cfgutil(["--format", "JSON", "get", "installedApps"], expect_json=True)
+        run_cfgutil(["--format", "JSON", "get", "installedApps"], expect_json=True, ecid=ecid)
     )
 
     layout_backup = backups_dir / f"layout_{ts}.json"
@@ -1200,6 +1430,7 @@ def cmd_snapshot(args: argparse.Namespace) -> None:
     save_json(apps_backup, installed_apps)
     save_json(workdir / "current_layout.json", layout)
     save_json(workdir / "installed_apps.json", installed_apps)
+    save_json(workdir / "current_device.json", {"ecid": ecid, "snapshot_ts": ts})
 
     print(f"Snapshot complete ({len(layout) - 1} Home Screen pages, {len(collect_all_items(layout))} items).")
     print(f"Layout backup: {layout_backup}")
@@ -1597,22 +1828,66 @@ def cmd_plan(args: argparse.Namespace) -> None:
     save_json(out_layout, proposed)
     out_report.write_text(report, encoding="utf-8")
 
+    # Record which device this plan was computed for so `apply` can refuse to push it
+    # to a different iPhone/iPad. Only known when planning from the workdir snapshot.
+    planned_ecid: str | None = None
+    device_path = workdir / "current_device.json"
+    if layout_path.resolve() == (workdir / "current_layout.json").resolve() and device_path.exists():
+        try:
+            planned_ecid = (load_json(device_path) or {}).get("ecid")
+        except (OSError, json.JSONDecodeError, AttributeError):
+            planned_ecid = None
+    save_json(
+        plan_meta_path(out_layout),
+        {
+            "ecid": planned_ecid,
+            "source_layout": str(layout_path),
+            "created": dt.datetime.now().isoformat(timespec="seconds"),
+        },
+    )
+
     print("Dry-run plan generated (NO changes made to your iPhone).")
     print(json.dumps(stats, indent=2))
     print(f"Proposed layout: {out_layout}")
     print(f"Dry-run report:  {out_report}")
 
 
+def plan_meta_path(layout_path: Path) -> Path:
+    """Sidecar metadata path for a proposed layout (proposed_layout.json -> proposed_layout.meta.json)."""
+    return layout_path.with_suffix(".meta.json")
+
+
 def cmd_apply(args: argparse.Namespace) -> None:
     """Take pre-apply backup, validate invariants, apply layout, and verify live state."""
-    ensure_configurator_gui_closed()
+    if getattr(args, "force", False):
+        raise RuntimeError(
+            "`--force` has been split into two explicit flags: `--cfgutil-force` (pass --force to "
+            "cfgutil set-icon-layout) and `--skip-validation` (bypass the zero-loss safety check; "
+            "rarely appropriate). Re-run with the one you actually need."
+        )
     workdir = Path(args.workdir).expanduser().resolve()
-    proposed_path = Path(args.layout) if args.layout else workdir / "proposed_layout.json"
+    proposed_path = (Path(args.layout) if args.layout else workdir / "proposed_layout.json").expanduser().resolve()
     if not proposed_path.exists():
         raise FileNotFoundError(f"Proposed layout not found: {proposed_path}. Run `plan` first.")
 
     proposed = load_json(proposed_path)
-    live_before = json.loads(run_cfgutil(["get-icon-layout"], expect_json=True))
+    shape_errors = validate_layout_shape(proposed)
+    if shape_errors:
+        raise RuntimeError(
+            f"{proposed_path.name} is not a valid Home Screen layout:\n- " + "\n- ".join(shape_errors)
+        )
+
+    ecid = prepare_device(args)
+    meta_path = plan_meta_path(proposed_path)
+    if meta_path.exists():
+        planned_ecid = (load_json(meta_path) or {}).get("ecid")
+        if planned_ecid and normalize_ecid(planned_ecid) != normalize_ecid(ecid):
+            raise RuntimeError(
+                f"{proposed_path.name} was planned for device ECID {planned_ecid}, but the connected "
+                f"device is ECID {ecid}. Re-run `plan --live` for this device."
+            )
+
+    live_before = json.loads(run_cfgutil(["get-icon-layout"], expect_json=True, ecid=ecid))
 
     backups_dir = workdir / "backups"
     backups_dir.mkdir(parents=True, exist_ok=True)
@@ -1622,11 +1897,17 @@ def cmd_apply(args: argparse.Namespace) -> None:
     print(f"Saved pre-apply safety backup: {pre_apply_backup}")
 
     errors = validate_layout(live_before, proposed)
-    if errors and not args.force:
-        raise RuntimeError(
-            "Safety check failed against live iPhone layout:\n- "
-            + "\n- ".join(errors)
-            + "\nRe-run `plan --live` to regenerate against the latest device state."
+    if errors:
+        if not args.skip_validation:
+            raise RuntimeError(
+                "Safety check failed against live iPhone layout:\n- "
+                + "\n- ".join(errors)
+                + "\nRe-run `plan --live` to regenerate against the latest device state."
+            )
+        print(
+            "WARNING: --skip-validation is set; applying despite these safety-check failures:\n- "
+            + "\n- ".join(errors),
+            file=sys.stderr,
         )
 
     if not args.yes:
@@ -1636,41 +1917,102 @@ def cmd_apply(args: argparse.Namespace) -> None:
             return
 
     cfg_args = ["set-icon-layout"]
-    if args.force:
+    if args.cfgutil_force:
         cfg_args.append("--force")
     cfg_args.append(str(proposed_path))
-    run_cfgutil(cfg_args)
+    run_cfgutil(cfg_args, ecid=ecid)
 
-    # Post-apply live verification (also detects App Library apps surfaced by iOS)
-    live_after = json.loads(run_cfgutil(["get-icon-layout"], expect_json=True))
-    before_ids = set(collect_all_items(live_before))
-    after_ids = set(collect_all_items(live_after))
-    surfaced = sorted(after_ids - before_ids)
+    # Post-apply live verification: read the device back and diff it against the plan
+    # (ignoring App Library apps that iOS surfaces onto the Home Screen on apply).
+    live_after = json.loads(run_cfgutil(["get-icon-layout"], expect_json=True, ecid=ecid))
+    after_shape_errors = validate_layout_shape(live_after)
+    if after_shape_errors:
+        differences = ["Could not read back a valid layout from the device:", *after_shape_errors]
+        surfaced: list[str] = []
+    else:
+        before_ids = set(collect_all_items(live_before))
+        after_ids = set(collect_all_items(live_after))
+        surfaced = sorted(after_ids - before_ids)
+        differences = compare_layouts(proposed, live_after, ignore=surfaced)
 
+    undo_cmd = (
+        f"uv run {Path(__file__)} restore --backup {pre_apply_backup} "
+        f"--workdir {workdir} --ecid {ecid}"
+    )
     verification = {
-        "pages_after": len(live_after) - 1,
-        "dock_count": len(live_after[0]),
-        "total_items_after": len(collect_all_items(live_after)),
+        "ecid": ecid,
+        "matches_proposed": not differences,
+        "differences": differences[:50],
+        "pages_after": len(live_after) - 1 if isinstance(live_after, list) else None,
+        "dock_count": len(live_after[0]) if not after_shape_errors else None,
+        "total_items_after": len(collect_all_items(live_after)) if not after_shape_errors else None,
         "surfaced_app_library_items": surfaced,
         "pre_apply_backup": str(pre_apply_backup),
     }
     verify_path = Path(args.output) if args.output else workdir / "last_apply_verification.json"
     save_json(verify_path, verification)
-
-    print("Done! iPhone Home Screen updated and verified.")
-    print(json.dumps(verification, indent=2))
+    print(json.dumps(verification, indent=2, ensure_ascii=False))
     print(f"Verification written to: {verify_path}")
-    print(f"Undo command: uv run {Path(__file__)} restore --backup {pre_apply_backup}")
+    print(f"Undo command: {undo_cmd}")
+
+    if differences:
+        raise RuntimeError(
+            "Layout was sent to the device, but the live Home Screen does NOT match the proposed "
+            f"layout ({len(differences)} difference(s); see {verify_path}). "
+            "Review the device and use the undo command above if needed."
+        )
+    print("Done! iPhone Home Screen updated and verified against the proposed layout.")
 
 
 def cmd_restore(args: argparse.Namespace) -> None:
-    """Restore a saved layout backup JSON back to the connected iPhone."""
-    ensure_configurator_gui_closed()
+    """Validate a saved layout backup, back up the current layout, then restore the backup."""
     backup_path = Path(args.backup).expanduser().resolve()
     if not backup_path.exists():
         raise FileNotFoundError(f"Backup file not found: {backup_path}")
-    run_cfgutil(["set-icon-layout", str(backup_path)])
+    try:
+        backup = load_json(backup_path)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"Backup file is not valid JSON: {backup_path} ({exc})") from exc
+    shape_errors = validate_layout_shape(backup)
+    if shape_errors:
+        raise RuntimeError(
+            f"Refusing to restore {backup_path.name}: it is not a valid Home Screen layout.\n- "
+            + "\n- ".join(shape_errors)
+        )
+
+    ecid = prepare_device(args)
+    workdir = Path(args.workdir).expanduser().resolve()
+    backups_dir = workdir / "backups"
+    backups_dir.mkdir(parents=True, exist_ok=True)
+    ts = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+
+    live_before = json.loads(run_cfgutil(["get-icon-layout"], expect_json=True, ecid=ecid))
+    pre_restore_backup = backups_dir / f"pre_restore_layout_{ts}.json"
+    save_json(pre_restore_backup, live_before)
+    print(f"Saved pre-restore safety backup: {pre_restore_backup}")
+
+    if not validate_layout_shape(live_before):
+        not_in_backup = sorted(set(collect_all_items(live_before)) - set(collect_all_items(backup)))
+        if not_in_backup:
+            print(
+                f"Note: {len(not_in_backup)} item(s) currently on the Home Screen are not in this "
+                "backup and will be moved to the App Library (not deleted): "
+                + ", ".join(not_in_backup[:20])
+                + (" …" if len(not_in_backup) > 20 else "")
+            )
+
+    if not args.yes:
+        ans = input(f"Restore {backup_path.name} to device ECID {ecid}? [y/N]: ").strip().lower()
+        if ans not in ("y", "yes"):
+            print("Aborted — no changes were applied.")
+            return
+
+    run_cfgutil(["set-icon-layout", str(backup_path)], ecid=ecid)
     print(f"Restored Home Screen layout from: {backup_path}")
+    print(
+        f"Undo command: uv run {Path(__file__)} restore --backup {pre_restore_backup} "
+        f"--workdir {workdir} --ecid {ecid}"
+    )
 
 
 def _add_appstore_args(parser: argparse.ArgumentParser) -> None:
@@ -1691,6 +2033,14 @@ def _add_appstore_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_ecid_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--ecid",
+        default=None,
+        help="Target device ECID (from `cfgutil list`). Required when more than one device is connected.",
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="iPhone Home Screen folder organizer via Apple Configurator cfgutil."
@@ -1699,6 +2049,7 @@ def main() -> None:
 
     p_snap = sub.add_parser("snapshot", help="Fetch and back up current iPhone layout & installed apps.")
     p_snap.add_argument("--workdir", default=str(DEFAULT_WORKDIR), help="Working directory for backups & state.")
+    _add_ecid_arg(p_snap)
     p_snap.set_defaults(func=cmd_snapshot)
 
     p_insp = sub.add_parser("inspect", help="Export compact JSON of existing folders & loose apps (with App Store metadata).")
@@ -1712,6 +2063,7 @@ def main() -> None:
     p_plan = sub.add_parser("plan", help="Generate dry-run preview report and proposed_layout.json.")
     p_plan.add_argument("--workdir", default=str(DEFAULT_WORKDIR), help="Working directory.")
     p_plan.add_argument("--live", action="store_true", help="Snapshot live iPhone before planning.")
+    _add_ecid_arg(p_plan)
     p_plan.add_argument("--layout", default=None, help="Override input layout JSON path.")
     p_plan.add_argument("--apps", default=None, help="Override installed apps JSON path.")
     p_plan.add_argument("--rules", default=None, help="Categorization rules JSON path.")
@@ -1741,11 +2093,25 @@ def main() -> None:
     p_apply.add_argument("--layout", default=None, help="Proposed layout JSON to apply.")
     p_apply.add_argument("--output", default=None, help="Output verification JSON path.")
     p_apply.add_argument("--yes", action="store_true", help="Skip interactive confirmation prompt.")
-    p_apply.add_argument("--force", action="store_true", help="Pass --force to cfgutil set-icon-layout.")
+    p_apply.add_argument(
+        "--cfgutil-force",
+        action="store_true",
+        help="Pass --force to cfgutil set-icon-layout (does NOT skip the zero-loss safety check).",
+    )
+    p_apply.add_argument(
+        "--skip-validation",
+        action="store_true",
+        help="DANGEROUS: apply even if the plan fails the zero-loss / pagination check against the live device.",
+    )
+    p_apply.add_argument("--force", action="store_true", help=argparse.SUPPRESS)
+    _add_ecid_arg(p_apply)
     p_apply.set_defaults(func=cmd_apply)
 
-    p_restore = sub.add_parser("restore", help="Restore a saved layout backup JSON to the iPhone.")
-    p_restore.add_argument("--backup", required=True, help="Path to a backup layout JSON file.")
+    p_restore = sub.add_parser("restore", help="Validate, back up current layout, and restore a saved layout backup.")
+    p_restore.add_argument("--backup", required=True, help="Path to a backup layout JSON file (layout_*.json).")
+    p_restore.add_argument("--workdir", default=str(DEFAULT_WORKDIR), help="Working directory (pre-restore backup goes in <workdir>/backups).")
+    p_restore.add_argument("--yes", action="store_true", help="Skip interactive confirmation prompt.")
+    _add_ecid_arg(p_restore)
     p_restore.set_defaults(func=cmd_restore)
 
     args = parser.parse_args()
