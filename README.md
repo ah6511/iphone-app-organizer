@@ -76,10 +76,8 @@ git clone https://github.com/ah6511/iphone-app-organizer.git \
 ~/.gemini/config/skills/iphone-app-organizer/
 ├── SKILL.md                     # Agent skill instructions & workflow
 ├── README.md                    # This documentation
-├── scripts/
-│   └── organizer.py             # Stdlib-only CLI (snapshot, inspect, plan, apply, restore)
-└── resources/
-    └── default_rules.json       # Default config (protected pages/items & optional overrides)
+└── scripts/
+    └── organizer.py             # Stdlib-only CLI (snapshot, inspect, plan, apply, restore)
 ```
 
 ## Usage with Antigravity

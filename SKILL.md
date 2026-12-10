@@ -73,10 +73,9 @@ caches official iOS App Store metadata in `<workdir>/appstore_cache.json`) to se
 
 ### 3. Categorize Loose Apps (App Store Metadata + AI Classification)
 
-Create or update `<workdir>/categorization_rules.json` (starting from
-[resources/default_rules.json](./resources/default_rules.json), which contains no
-hardcoded folder names), or let `plan` infer folder names directly from the App
-Store metadata:
+Optionally create or update `<workdir>/categorization_rules.json` (or let `plan`
+infer folder names directly from the App Store metadata using built-in defaults
+`{"keep_untouched_pages": [0, 1], "keep_untouched_items": ["/"], "assignments": {}, "keyword_fallbacks": []}`):
 
 - **Preserve user habits by default:** Keep Dock (`page 0`), Page 1 core Apple
   apps (`page 1`, unless the user asks to fold Page 1), the relative ordering
