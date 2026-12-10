@@ -28,8 +28,6 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Iterable
 
-SKILL_DIR = Path(__file__).resolve().parent.parent
-DEFAULT_RULES_TEMPLATE = SKILL_DIR / "resources" / "default_rules.json"
 DEFAULT_WORKDIR = Path.home() / ".local" / "share" / "iphone-app-organizer"
 
 MAX_ITEMS_PER_PAGE = 24
@@ -1562,15 +1560,14 @@ def cmd_plan(args: argparse.Namespace) -> None:
     layout_path = Path(args.layout) if args.layout else workdir / "current_layout.json"
     apps_path = Path(args.apps) if args.apps else workdir / "installed_apps.json"
     if args.rules:
-        rules_path = Path(args.rules)
+        rules = load_json(Path(args.rules))
     elif (workdir / "categorization_rules.json").exists():
-        rules_path = workdir / "categorization_rules.json"
+        rules = load_json(workdir / "categorization_rules.json")
     else:
-        rules_path = DEFAULT_RULES_TEMPLATE
+        rules = {}
 
     layout = load_json(layout_path)
     installed_raw = load_json(apps_path)
-    rules = load_json(rules_path)
     app_map = parse_installed_apps(installed_raw)
 
     store_map = fetch_appstore_metadata(
