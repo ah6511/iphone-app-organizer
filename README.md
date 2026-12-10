@@ -9,8 +9,8 @@ iOS sandboxes the Home Screen (SpringBoard) from all apps and Shortcuts, so on-d
 ## What It Does
 
 1. **Automatic Backups** — Saves timestamped snapshots of your Home Screen layout and installed app list before making any changes (plus a fresh pre-apply safety backup every time you apply).
-2. **Respects Your Existing Folders** — Inspects the actual apps inside every existing folder to match your conventions (e.g., `Account` vs. `Finance`, `AI tools`, `Home/Appliance`, etc.) and keeps all existing folders on their current pages.
-3. **Creates Meaningful New Folders** — Groups remaining unfoldered apps into clean, logical new folders (e.g., `Productivity`, `Browsers & Search`, `Sports & Fitness`, `Passwords & Security`, `Travel eSIM`).
+2. **Respects Your Existing Folders & Compacts Pages** — Inspects the actual apps inside every existing folder to match your conventions (e.g., `Account` vs. `Finance`, `AI tools`, `Home/Appliance`, etc.), preserves existing folder ordering, and packs every Home Screen page to 24 slots so **only the last page can have unfilled real estate**.
+3. **Infers Meaningful New Folders from the iOS App Store** — Automatically enriches apps with their official iOS App Store title, genres, and description (via Apple's public Lookup API, cached locally) to dynamically infer concise new folder names — no hardcoded folder lists required.
 4. **Dry-Run Preview First** — Generates a full markdown diff and enforces strict zero-loss / zero-duplicate / pagination validation before touching your iPhone.
 5. **Post-Apply Verification & Instant Restore** — Reads back your live layout after applying, flags any App Library apps surfaced by iOS, and gives you a one-command undo.
 
@@ -41,11 +41,12 @@ iOS sandboxes the Home Screen (SpringBoard) from all apps and Shortcuts, so on-d
 - To use this repo as a conversational Antigravity skill, clone it into `~/.gemini/config/skills/iphone-app-organizer/` (see **Installation** below).
 - You can also run `scripts/organizer.py` directly as a standalone CLI from any directory without Antigravity.
 
-### 6. Optional: Gemini API (for CLI `--use-gemini` Classification)
-- Only needed if running `organizer.py plan --use-gemini` directly from the CLI. (When used via Antigravity chat, the agent can categorize apps directly without a separate API call; omitting `--use-gemini` runs 100% offline using keyword rules.)
-- **API Key:** Set `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) in your environment from [Google AI Studio](https://aistudio.google.com/apikey).
-- **Model Selection:** `--model <id>` flag → `GEMINI_MODEL` env var → `gemini-4-neon` (default; an optional `models/` prefix is stripped automatically).
-- **Network Access:** Outbound HTTPS access to `generativelanguage.googleapis.com` (not required when running offline).
+### 6. Network Access (Optional — for App Store Lookup & `--use-gemini`)
+- **iOS App Store Metadata Lookup (automatic, no API key needed):** `inspect` and `plan` query `https://itunes.apple.com/lookup` in batches (with multi-region fallback and local caching in `<workdir>/appstore_cache.json`) to fetch each app's official App Store title, genres, and description for folder inference. Pass `--no-appstore` to run 100% offline.
+- **Optional Gemini API (`--use-gemini`):** Only needed if running `organizer.py plan --use-gemini` directly from the CLI. (When used via Antigravity chat, the agent can categorize apps directly from `inspection_summary.json`; omitting `--use-gemini` infers folders deterministically from App Store descriptions & genres.)
+  - **API Key:** Set `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) in your environment from [Google AI Studio](https://aistudio.google.com/apikey).
+  - **Model Selection:** `--model <id>` flag → `GEMINI_MODEL` env var → `gemini-4-neon` (default; an optional `models/` prefix is stripped automatically).
+  - **Endpoint:** Outbound HTTPS access to `generativelanguage.googleapis.com`.
 
 ### Pre-Flight Verification
 
@@ -78,7 +79,7 @@ git clone https://github.com/ah6511/iphone-app-organizer.git \
 ├── scripts/
 │   └── organizer.py             # Stdlib-only CLI (snapshot, inspect, plan, apply, restore)
 └── resources/
-    └── default_rules.json       # Default fallback categorization rules
+    └── default_rules.json       # Default config (protected pages/items & optional overrides)
 ```
 
 ## Usage with Antigravity
@@ -99,13 +100,13 @@ WORKDIR="$HOME/.local/share/iphone-app-organizer"
 # 1. Back up current layout & installed apps from your connected iPhone
 uv run "$CLI" snapshot --workdir "$WORKDIR"
 
-# 2. Export a compact summary of existing folders & loose apps
+# 2. Export a compact summary of existing folders & loose apps (enriched with iOS App Store descriptions)
 uv run "$CLI" inspect --workdir "$WORKDIR"
 
-# 3. Generate dry-run preview using Gemini Neon (uses GEMINI_API_KEY & GEMINI_MODEL, or --model)
-uv run "$CLI" plan --workdir "$WORKDIR" --use-gemini --model gemini-4-neon
+# 3a. Generate dry-run preview inferring folders from App Store names, genres & descriptions
+uv run "$CLI" plan --workdir "$WORKDIR"
 
-#    (Tip: add --reclassify to have Gemini Neon categorize all loose apps fresh)
+# 3b. Or infer folders with Gemini using the enriched App Store descriptions
 uv run "$CLI" plan --workdir "$WORKDIR" --use-gemini --model gemini-4-neon --reclassify
 
 # 4. Apply approved layout (takes a fresh pre-apply backup & verifies live state)
@@ -124,6 +125,6 @@ uv run "$CLI" restore --backup "$WORKDIR/backups/pre_apply_layout_<timestamp>.js
 
 ## Safety Notes & Known iOS Quirks
 
-- **Dock & Page 1 protection:** By default, the Dock (`page 0`), Page 1 loose apps (`page 1`), existing folder page positions, and web clips (like `/`) are left untouched. Pass `--include-page1` to include Page 1 loose apps.
+- **Dock, Page 1 & dense page packing:** By default, the Dock (`page 0`), Page 1 loose apps (`page 1`), and web clips (like `/`) are left untouched (pass `--include-page1` to also fold Page 1 loose apps). Existing folders keep their relative order and automatically compact forward so every Home Screen page before the last is completely filled (`24/24` slots) and only the final page has unfilled real estate.
 - **Widgets & iOS 18+ blank spaces:** `cfgutil set-icon-layout` operates on the icon/folder grid and may shift or reset Home Screen widgets. Keep your backup file handy in case you want to revert.
 - **App Library surfacing:** When `cfgutil set-icon-layout` applies a layout, iOS surfaces installed apps that were previously hidden only in the App Library. The `apply` command automatically reports these in `last_apply_verification.json` so you can fold them in a quick follow-up pass.
