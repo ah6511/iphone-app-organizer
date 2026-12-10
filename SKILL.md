@@ -62,27 +62,37 @@ uv run ~/.gemini/config/skills/iphone-app-organizer/scripts/organizer.py inspect
   --workdir ~/.local/share/iphone-app-organizer
 ```
 
-Read `<workdir>/inspection_summary.json` to see:
+Read `<workdir>/inspection_summary.json` (which automatically batch-fetches and
+caches official iOS App Store metadata in `<workdir>/appstore_cache.json`) to see:
 - **Dock** apps (always left untouched)
-- **Existing folders** with their page number and sample apps (infer each
-  folder's exact user convention from its actual apps, not just its title)
-- **Loose apps by page** with `bundleIdentifier`, `displayName`, and `itunesName`
+- **Existing folders** with their page number, `top_genres`, and sample apps
+  (infer each folder's exact user convention from its actual apps, not just its
+  title)
+- **Loose apps by page** with `bundleIdentifier`, `displayName`, `itunesName`,
+  `appStoreName`, `primaryGenre`, `genres`, and a concise App Store `description`
 
-### 3. Categorize Loose Apps (AI Classification)
+### 3. Categorize Loose Apps (App Store Metadata + AI Classification)
 
 Create or update `<workdir>/categorization_rules.json` (starting from
-[resources/default_rules.json](./resources/default_rules.json)):
+[resources/default_rules.json](./resources/default_rules.json), which contains no
+hardcoded folder names), or let `plan` infer folder names directly from the App
+Store metadata:
 
 - **Preserve user habits by default:** Keep Dock (`page 0`), Page 1 core Apple
-  apps (`page 1`, unless the user asks to fold Page 1), existing folder page
-  positions, and special web clips (such as `"/"` or URLs).
+  apps (`page 1`, unless the user asks to fold Page 1), the relative ordering
+  of existing folders, and special web clips (such as `"/"` or URLs).
+- **Dense Home Screen packing (no unfilled real estate before the last page):**
+  Every Home Screen page before the final page must be packed to `24/24` items;
+  **only the last Home Screen page** may have fewer than 24 items. Existing
+  folders shift forward in order to fill any open slots created when loose apps
+  are folded.
 - **Prefer existing folders first:** Match every loose app to an existing folder
   whose current apps share the same theme. Respect exact folder spelling and
   casing (e.g., `AI tools`, `Real Estates`, `中国银行`).
-- **Create meaningful new folders** for remaining unfoldered apps (avoid
-  single-app folders; group 2+ related apps under concise 2–3 word names).
-- If an app's bundle ID / display name is ambiguous, verify what the app does
-  before assigning it.
+- **Infer meaningful new folders from App Store names & descriptions:** Instead
+  of relying on hardcoded `new_folders`, group remaining unfoldered apps by what
+  their iOS App Store title, genres, and description actually say (avoid
+  single-app folders; group 2+ related apps under concise 1–3 word names).
 
 ### 4. Generate Dry-Run Preview (Mandatory Before Applying)
 
@@ -107,7 +117,9 @@ uv run ~/.gemini/config/skills/iphone-app-organizer/scripts/organizer.py plan \
 - Writes `<workdir>/proposed_layout.json` and `<workdir>/dry_run_report.md`.
 - Enforces strict invariants:
   - Exact item conservation (`Counter` equality — 0 dropped, 0 duplicated).
-  - Home Screen pages ≤ 24 items.
+  - Home Screen pages ≤ 24 items, with **every page before the last page packed
+    to 24/24 items** (only the final Home Screen page may have unfilled real
+    estate).
   - Multi-page folder encoding: flat array if ≤ 9 apps; nested sub-arrays of
     ≤ 9 apps if > 9 apps (never mixed).
 - Present the dry-run preview to the user (as a markdown artifact if large) and
@@ -151,8 +163,8 @@ no pip install required):
 | Subcommand | Purpose | Key Options |
 | :--- | :--- | :--- |
 | `snapshot` | Back up live layout & installed apps | `--workdir` |
-| `inspect` | Export compact folders + loose apps JSON | `--workdir`, `--output` |
-| `plan` | Generate `proposed_layout.json` & `dry_run_report.md` | `--workdir`, `--live`, `--rules`, `--include-page1`, `--use-gemini`, `--model`, `--reclassify` |
+| `inspect` | Export compact folders + loose apps JSON (with App Store metadata) | `--workdir`, `--output`, `--country`, `--no-appstore`, `--refresh-appstore` |
+| `plan` | Generate `proposed_layout.json` & `dry_run_report.md` | `--workdir`, `--live`, `--rules`, `--include-page1`, `--use-gemini`, `--model`, `--reclassify`, `--country`, `--no-appstore`, `--refresh-appstore` |
 | `apply` | Pre-backup, validate, push layout, & verify live | `--workdir`, `--layout`, `--yes`, `--force` |
 | `restore` | Restore any backup JSON to connected iPhone | `--backup` |
 
@@ -168,5 +180,10 @@ no pip install required):
 3. **Ignoring surfaced App Library apps:** After `set-icon-layout`, always check
    `last_apply_verification.json` for `surfaced_app_library_items` so no loose
    apps go unnoticed.
-4. **Skipping dry-run approval:** Never run `apply` without first showing the
+4. **Leaving unfilled slots on intermediate Home Screen pages:** Every Home
+   Screen page before the final page must have `24` items; only the last page
+   may have `< 24` items. Never hand-edit `proposed_layout.json` in a way that
+   leaves gaps on earlier pages (`organizer.py` compacts pages automatically and
+   rejects underfilled non-final pages during validation).
+5. **Skipping dry-run approval:** Never run `apply` without first showing the
    user the proposed moves and confirming their backup path.
